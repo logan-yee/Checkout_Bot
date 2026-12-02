@@ -45,6 +45,28 @@ async def read_head(reader: asyncio.StreamReader) -> tuple[str, list[str]]:
     return lines[0], [l for l in lines[1:] if l]
 
 
+async def forward_body(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, headers: list[str]):
+    """Copy one request body (Content-Length or chunked) and nothing past it."""
+    def value(name):
+        return next((h.split(":", 1)[1].strip() for h in headers
+                     if h.lower().startswith(name + ":")), "")
+
+    if "chunked" in value("transfer-encoding").lower():
+        while True:
+            size_line = await reader.readuntil(b"\r\n")
+            writer.write(size_line)
+            size = int(size_line.split(b";")[0].strip(), 16)
+            if size == 0:
+                # trailers (if any) end with an empty line
+                while (line := await reader.readuntil(b"\r\n")) != b"\r\n":
+                    writer.write(line)
+                writer.write(b"\r\n")
+                return
+            writer.write(await reader.readexactly(size + 2))  # data + CRLF
+    elif n := int(value("content-length") or 0):
+        writer.write(await reader.readexactly(n))
+
+
 def make_handler(auth: str | None, source_ip: str | None = None):
     def connect(host, port):
         if not source_ip:
@@ -75,19 +97,35 @@ def make_handler(auth: str | None, source_ip: str | None = None):
                 up_r, up_w = await connect(host, int(port))
                 client_w.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                 await client_w.drain()
-            else:
-                u = urlsplit(target)
-                host, port = u.hostname, u.port or 80
-                path = (u.path or "/") + (f"?{u.query}" if u.query else "")
-                up_r, up_w = await connect(host, port)
-                up_w.write(f"{method} {path} {version}\r\n".encode("latin-1"))
-                for h in headers:
-                    up_w.write(f"{h}\r\n".encode("latin-1"))
-                up_w.write(b"\r\n")
-                await up_w.drain()
+                log.info("%s %s %s via %s", peer[0], method, target, source_ip or "default")
+                await asyncio.gather(pipe(client_r, up_w), pipe(up_r, client_w))
+                return
 
+            # Plain HTTP: forward exactly one request, then close both sides. Piping the
+            # client connection through raw would send any later keep-alive request
+            # unrewritten (Proxy-Authorization included) to this first request's host.
+            u = urlsplit(target)
+            host, port = u.hostname, u.port or 80
+            path = (u.path or "/") + (f"?{u.query}" if u.query else "")
+            headers = [h for h in headers if not h.lower().startswith(("connection:", "keep-alive:"))]
+            up_r, up_w = await connect(host, port)
             log.info("%s %s %s via %s", peer[0], method, target, source_ip or "default")
-            await asyncio.gather(pipe(client_r, up_w), pipe(up_r, client_w))
+            up_w.write(f"{method} {path} {version}\r\n".encode("latin-1"))
+            for h in headers + ["Connection: close"]:
+                up_w.write(f"{h}\r\n".encode("latin-1"))
+            up_w.write(b"\r\n")
+            await forward_body(client_r, up_w, headers)
+            await up_w.drain()
+
+            status, resp_headers = await read_head(up_r)
+            resp_headers = [h for h in resp_headers
+                            if not h.lower().startswith(("connection:", "keep-alive:"))]
+            client_w.write(f"{status}\r\n".encode("latin-1"))
+            for h in resp_headers + ["Connection: close"]:
+                client_w.write(f"{h}\r\n".encode("latin-1"))
+            client_w.write(b"\r\n")
+            await pipe(up_r, client_w)  # upstream closes after the response
+            up_w.close()
         except Exception as e:
             log.debug("error from %s: %s", peer, e)
             try:
