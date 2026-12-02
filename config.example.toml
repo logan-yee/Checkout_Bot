@@ -1,0 +1,40 @@
+# Copy to config.toml and fill in.
+
+# Your Shopify test/dev store, e.g. "https://my-course-store.myshopify.com"
+store_url = "https://YOUR-STORE.myshopify.com"
+
+# Storefront password, if the dev store is password protected ("" if not).
+store_password = ""
+
+# Proxies (your own, e.g. proxy_server.py running on VPSes you control).
+# Each run uses the next proxy in the list (round robin). Empty = direct.
+# Format: "http://user:pass@host:port" or "http://host:port"
+proxies = [
+  # "http://bot:changeme@203.0.113.10:8888",
+  # "http://bot:changeme@203.0.113.11:8888",
+]
+
+# Products to buy: handle is the part after /products/ in the product URL.
+# variant_id is optional; if omitted the first available variant is used.
+[[items]]
+handle = "example-product"
+quantity = 1
+# variant_id = 1234567890
+
+[customer]
+email = "bot-test@example.com"
+first_name = "Test"
+last_name = "Bot"
+address1 = "123 Test St"
+city = "Toronto"
+province = "ON"          # province/state code
+postal_code = "M5V 2T6"
+country = "CA"           # ISO country code
+phone = "4165550100"
+
+[run]
+headless = true
+runs = 1                 # how many checkouts to perform
+concurrency = 1          # how many at once
+delay_seconds = 0        # pause between runs (per worker)
+screenshot_dir = "screenshots"
